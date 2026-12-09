@@ -1,0 +1,112 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"nexaride-backend/config"
+	"nexaride-backend/internal/auth"
+	"nexaride-backend/pkg/database"
+	"nexaride-backend/pkg/mail"
+)
+
+type App struct {
+	cfg    *config.Config
+	db     *pgxpool.Pool
+	router *gin.Engine
+}
+
+func New(ctx context.Context, cfg *config.Config) (*App, error) {
+	setupLogger(cfg)
+
+	db, err := database.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, err
+	}
+
+	var sender mail.Sender = mail.LogSender{ExposeBody: !cfg.IsProduction()}
+	if cfg.SMTPEnabled() {
+		if sender, err = mail.NewSMTPSender(mail.SMTPConfig{
+			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
+			Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom,
+		}); err != nil {
+			db.Close()
+			return nil, err
+		}
+		slog.Info("email delivery via SMTP", "host", cfg.SMTPHost)
+	} else {
+		slog.Warn("SMTP not configured: emails are written to the log instead of being sent")
+	}
+
+	tokens := auth.NewTokenManager(cfg.JWTAccessSecret, cfg.AppName, cfg.AccessTokenExpiry)
+	authSvc := auth.NewService(
+		auth.NewRepository(db),
+		tokens,
+		auth.NewGoogleVerifier(cfg.GoogleClientIDs),
+		auth.NewAppleVerifier(cfg.AppleClientIDs),
+		auth.NewMailer(sender, cfg.AppName),
+		cfg,
+	)
+
+	a := &App{cfg: cfg, db: db}
+	a.router = a.routes(authSvc)
+	return a, nil
+}
+
+// Run serves HTTP until SIGINT/SIGTERM, then shuts down gracefully.
+func (a *App) Run() error {
+	defer a.db.Close()
+
+	srv := &http.Server{
+		Addr:              ":" + a.cfg.AppPort,
+		Handler:           a.router,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("server starting", "addr", srv.Addr, "env", a.cfg.AppEnv)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case err := <-errCh:
+		return err
+	case <-stop:
+	}
+
+	slog.Info("shutting down")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return srv.Shutdown(ctx)
+}
+
+func setupLogger(cfg *config.Config) {
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
+		level = slog.LevelInfo
+	}
+	opts := &slog.HandlerOptions{Level: level}
+	var h slog.Handler = slog.NewJSONHandler(os.Stdout, opts)
+	if !cfg.IsProduction() {
+		h = slog.NewTextHandler(os.Stdout, opts)
+	}
+	slog.SetDefault(slog.New(h))
+}
