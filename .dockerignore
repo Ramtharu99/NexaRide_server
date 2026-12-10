@@ -1,0 +1,13 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+docs/
+postman/
+storage/
+tmp/
+bin/
+tests/
+**/.DS_Store
+*.md

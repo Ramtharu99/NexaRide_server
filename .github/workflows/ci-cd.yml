@@ -1,0 +1,110 @@
+name: CI/CD
+
+# Pull requests: build + test only.
+# Push to main: build + test, then migrate the Neon database and deploy to Railway.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build & test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: nexaride_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CI_DATABASE_URL: postgres://postgres:postgres@localhost:5432/nexaride_ci?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Run gofmt on:"; echo "$unformatted"; exit 1; fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race -count=1 ./...
+
+      - name: Build
+        run: go build -o /tmp/api ./cmd/api
+
+      - name: Install migrate CLI
+        run: go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1
+
+      # Catch broken SQL here instead of on the production database.
+      - name: Migrations up / down / up on a throwaway Postgres
+        run: |
+          migrate -path migrations -database "$CI_DATABASE_URL" up
+          migrate -path migrations -database "$CI_DATABASE_URL" down -all
+          migrate -path migrations -database "$CI_DATABASE_URL" up
+
+  deploy:
+    name: Migrate & deploy to Railway
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    # Never run two deploys at once; a newer push waits for the running one.
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install migrate CLI
+        run: go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1
+
+      # Uses Neon's DIRECT connection string (host without "-pooler").
+      - name: Apply database migrations (Neon)
+        env:
+          DATABASE_MIGRATION_URL: ${{ secrets.DATABASE_MIGRATION_URL }}
+        run: |
+          if [ -z "$DATABASE_MIGRATION_URL" ]; then echo "DATABASE_MIGRATION_URL secret is not set"; exit 1; fi
+          migrate -path migrations -database "$DATABASE_MIGRATION_URL" up
+          migrate -path migrations -database "$DATABASE_MIGRATION_URL" version
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+
+      - name: Deploy
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_SERVICE: ${{ vars.RAILWAY_SERVICE }}
+        run: railway up --ci --service "$RAILWAY_SERVICE"
+
+      - name: Health check
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: |
+          if [ -z "$PRODUCTION_URL" ]; then echo "PRODUCTION_URL variable not set; skipping"; exit 0; fi
+          for i in $(seq 1 30); do
+            if curl -fsS "$PRODUCTION_URL/health" >/dev/null; then echo "healthy"; exit 0; fi
+            sleep 10
+          done
+          echo "health check failed: $PRODUCTION_URL/health"; exit 1

@@ -51,6 +51,12 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		// Dummy verification for development: fixed code, nothing is emailed.
 		slog.Warn("STATIC OTP MODE: emails are not sent; every verification code is "+cfg.EmailStaticOTP,
 			"setting", "EMAIL_STATIC_OTP")
+	} else if cfg.ResendAPIKey != "" {
+		if sender, err = mail.NewResendSender(cfg.ResendAPIKey, cfg.SMTPFrom); err != nil {
+			db.Close()
+			return nil, err
+		}
+		slog.Info("email delivery via Resend (HTTPS)")
 	} else if cfg.SMTPEnabled() {
 		if sender, err = mail.NewSMTPSender(mail.SMTPConfig{
 			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
@@ -61,7 +67,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		}
 		slog.Info("email delivery via SMTP", "host", cfg.SMTPHost)
 	} else {
-		slog.Warn("SMTP not configured: emails are written to the log instead of being sent")
+		slog.Warn("email not configured (RESEND_API_KEY or SMTP_HOST): emails are written to the log instead of being sent")
 	}
 
 	tokens := auth.NewTokenManager(cfg.JWTAccessSecret, cfg.AppName, cfg.AccessTokenExpiry)
@@ -83,8 +89,16 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	// Push notifications through Firebase Cloud Messaging (free). Without
 	// credentials, notifications are still stored and listed in the app.
 	var pusher notifications.Pusher
-	if cfg.FCMCredentialsFile != "" {
-		fcm, err := notifications.NewFCMFromFile(cfg.FCMCredentialsFile)
+	if cfg.FCMCredentialsFile != "" || cfg.FCMCredentialsJSON != "" {
+		var (
+			fcm *notifications.FCM
+			err error
+		)
+		if cfg.FCMCredentialsJSON != "" {
+			fcm, err = notifications.NewFCMFromEnv(cfg.FCMCredentialsJSON)
+		} else {
+			fcm, err = notifications.NewFCMFromFile(cfg.FCMCredentialsFile)
+		}
 		if err != nil {
 			db.Close()
 			return nil, err
@@ -92,7 +106,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		pusher = fcm
 		slog.Info("push notifications via FCM", "project", fcm.ProjectID())
 	} else {
-		slog.Warn("FCM_CREDENTIALS_FILE not set: notifications are stored but not pushed to devices")
+		slog.Warn("FCM credentials not set (FCM_CREDENTIALS_FILE or FCM_CREDENTIALS_JSON): notifications are stored but not pushed to devices")
 	}
 
 	svc := services{

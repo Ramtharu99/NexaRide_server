@@ -3,6 +3,7 @@ package notifications
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,12 +66,31 @@ func NewFCMFromFile(path string) (*FCM, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fcm: read credentials: %w", err)
 	}
+	return NewFCM(raw)
+}
+
+// NewFCMFromEnv loads the same key from an environment variable holding either
+// the raw JSON or its base64 encoding (for hosts where uploading files is awkward).
+func NewFCMFromEnv(value string) (*FCM, error) {
+	raw := []byte(strings.TrimSpace(value))
+	if len(raw) > 0 && raw[0] != '{' {
+		decoded, err := base64.StdEncoding.DecodeString(string(raw))
+		if err != nil {
+			return nil, errors.New("fcm: FCM_CREDENTIALS_JSON is neither JSON nor base64")
+		}
+		raw = decoded
+	}
+	return NewFCM(raw)
+}
+
+// NewFCM builds a sender from service-account JSON.
+func NewFCM(raw []byte) (*FCM, error) {
 	var sa serviceAccount
 	if err := json.Unmarshal(raw, &sa); err != nil {
 		return nil, fmt.Errorf("fcm: parse credentials: %w", err)
 	}
 	if sa.Type != "service_account" || sa.ProjectID == "" || sa.ClientEmail == "" || sa.PrivateKey == "" {
-		return nil, errors.New("fcm: credentials file is not a service-account key")
+		return nil, errors.New("fcm: credentials are not a service-account key")
 	}
 	key, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(sa.PrivateKey))
 	if err != nil {

@@ -18,3 +18,6 @@ docs/
 firebase*.json
 *-firebase-adminsdk-*.json
 secrets/
+
+# macOS folder metadata
+.DS_Store

@@ -35,6 +35,12 @@ func (a *App) routes(authSvc *auth.Service, store *storage.Local, svc services) 
 	// Trust no proxy headers by default; set the real proxy CIDRs (e.g. Nginx) in production
 	// so ClientIP() — used for rate limiting — cannot be spoofed via X-Forwarded-For.
 	_ = r.SetTrustedProxies(nil)
+	// Behind a platform proxy that overwrites a client-IP header (Railway: X-Real-IP),
+	// read the client IP from that header instead. Only set this when the app is
+	// reachable solely through that proxy, otherwise the header can be forged.
+	if a.cfg.ClientIPHeader != "" {
+		r.TrustedPlatform = a.cfg.ClientIPHeader
+	}
 
 	r.NoRoute(func(c *gin.Context) { response.Error(c, apperror.NotFound("Route not found")) })
 

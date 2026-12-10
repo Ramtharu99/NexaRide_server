@@ -63,6 +63,9 @@ type Config struct {
 
 	// Push notifications (PRD §14): path to a Firebase service-account JSON key.
 	FCMCredentialsFile string
+	ResendAPIKey       string // HTTPS email (Resend); preferred over SMTP when set
+	ClientIPHeader     string // header the hosting proxy sets to the real client IP (e.g. X-Real-IP on Railway)
+	FCMCredentialsJSON string // service-account JSON or base64 of it; takes precedence over the file
 
 	JobsEnabled bool // run background jobs (expiry, reminders, reconciliation) in this process
 }
@@ -81,7 +84,7 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		AppName:          getEnv("APP_NAME", "NexaRide"),
 		AppEnv:           getEnv("APP_ENV", "development"),
-		AppPort:          getEnv("APP_PORT", "8080"),
+		AppPort:          getEnv("APP_PORT", getEnv("PORT", "8080")), // PORT is set by Railway/Render/Heroku
 		AppBaseURL:       strings.TrimRight(getEnv("APP_BASE_URL", "http://localhost:8080"), "/"),
 		DatabaseURL:      os.Getenv("DATABASE_URL"),
 		JWTAccessSecret:  os.Getenv("JWT_ACCESS_SECRET"),
@@ -102,6 +105,9 @@ func Load() (*Config, error) {
 		EsewaFormURL:       getEnv("ESEWA_FORM_URL", "https://rc-epay.esewa.com.np/api/epay/main/v2/form"),
 		EsewaStatusURL:     getEnv("ESEWA_STATUS_URL", "https://rc.esewa.com.np/api/epay/transaction/status/"),
 		FCMCredentialsFile: os.Getenv("FCM_CREDENTIALS_FILE"),
+		ResendAPIKey:       strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
+		ClientIPHeader:     strings.TrimSpace(os.Getenv("CLIENT_IP_HEADER")),
+		FCMCredentialsJSON: os.Getenv("FCM_CREDENTIALS_JSON"),
 		JobsEnabled:        getEnv("JOBS_ENABLED", "true") != "false",
 	}
 
@@ -181,7 +187,7 @@ func (c *Config) validate() error {
 	if c.IsProduction() && c.EsewaProductCode == "EPAYTEST" {
 		return fmt.Errorf("config: set ESEWA_PRODUCT_CODE / ESEWA_SECRET_KEY / ESEWA_*_URL to your live eSewa merchant values in production")
 	}
-	if c.SMTPHost != "" && c.SMTPFrom == "" {
+	if (c.SMTPHost != "" || c.ResendAPIKey != "") && c.SMTPFrom == "" {
 		missing = append(missing, "SMTP_FROM")
 	}
 	if len(missing) > 0 {
