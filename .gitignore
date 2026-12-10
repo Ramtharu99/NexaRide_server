@@ -6,6 +6,7 @@ tmp/
 bin/
 vendor/
 storage/
+build/
 
 # Postman collection and test fixtures: local only
 postman/
