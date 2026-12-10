@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,7 +43,32 @@ type Config struct {
 	SMTPUsername string
 	SMTPPassword string
 	SMTPFrom     string
+
+	// Pricing & booking policy (PRD §11, §12, §32). Amounts are whole NPR.
+	PlatformFeePercent      float64       // service fee added to the customer's total
+	TaxPercent              float64       // e.g. 13 for VAT; 0 = not charged
+	BookingResponseTTL      time.Duration // provider must accept/reject within this
+	PaymentWindow           time.Duration // customer must pay within this after acceptance
+	MinBookingLeadTime      time.Duration // earliest pickup = now + this
+	MaxBookingAdvance       time.Duration // latest pickup = now + this
+	FreeCancellationWindow  time.Duration // customer cancels at least this long before pickup → full refund
+	LateCancelRefundPercent int           // refund % when the customer cancels later than that
+	RentalReminderBefore    time.Duration // reminder push this long before pickup
+
+	// Payments (PRD §13). Defaults are the public eSewa sandbox (UAT) values.
+	EsewaProductCode string
+	EsewaSecretKey   string
+	EsewaFormURL     string
+	EsewaStatusURL   string
+
+	// Push notifications (PRD §14): path to a Firebase service-account JSON key.
+	FCMCredentialsFile string
+
+	JobsEnabled bool // run background jobs (expiry, reminders, reconciliation) in this process
 }
+
+// EsewaEnabled reports whether eSewa can be offered.
+func (c *Config) EsewaEnabled() bool { return c.EsewaProductCode != "" && c.EsewaSecretKey != "" }
 
 func (c *Config) SMTPEnabled() bool { return c.SMTPHost != "" }
 
@@ -70,6 +96,13 @@ func Load() (*Config, error) {
 		SMTPUsername:     os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:     os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:         os.Getenv("SMTP_FROM"),
+
+		EsewaProductCode:   getEnv("ESEWA_PRODUCT_CODE", "EPAYTEST"),
+		EsewaSecretKey:     getEnv("ESEWA_SECRET_KEY", "8gBm/:&EnhH.1/q"), // public sandbox key
+		EsewaFormURL:       getEnv("ESEWA_FORM_URL", "https://rc-epay.esewa.com.np/api/epay/main/v2/form"),
+		EsewaStatusURL:     getEnv("ESEWA_STATUS_URL", "https://rc.esewa.com.np/api/epay/transaction/status/"),
+		FCMCredentialsFile: os.Getenv("FCM_CREDENTIALS_FILE"),
+		JobsEnabled:        getEnv("JOBS_ENABLED", "true") != "false",
 	}
 
 	cfg.MediaBaseURL = strings.TrimRight(getEnv("MEDIA_BASE_URL", cfg.AppBaseURL+"/media"), "/")
@@ -85,12 +118,40 @@ func Load() (*Config, error) {
 		{"EMAIL_OTP_TTL", "10m", &cfg.EmailOTPTTL},
 		{"EMAIL_OTP_COOLDOWN", "60s", &cfg.EmailOTPCooldown},
 		{"PASSWORD_RESET_TTL", "1h", &cfg.PasswordResetTTL},
+		{"BOOKING_RESPONSE_TTL", "24h", &cfg.BookingResponseTTL},
+		{"PAYMENT_WINDOW", "3h", &cfg.PaymentWindow},
+		{"MIN_BOOKING_LEAD_TIME", "1h", &cfg.MinBookingLeadTime},
+		{"MAX_BOOKING_ADVANCE", "4320h", &cfg.MaxBookingAdvance}, // 180 days
+		{"FREE_CANCELLATION_WINDOW", "24h", &cfg.FreeCancellationWindow},
+		{"RENTAL_REMINDER_BEFORE", "24h", &cfg.RentalReminderBefore},
 	}
 	for _, d := range durations {
 		if *d.dest, err = time.ParseDuration(getEnv(d.key, d.def)); err != nil {
 			return nil, fmt.Errorf("config: invalid %s: %w", d.key, err)
 		}
 	}
+
+	numbers := []struct {
+		key      string
+		def      string
+		dest     *float64
+		min, max float64
+	}{
+		{"PLATFORM_FEE_PERCENT", "0", &cfg.PlatformFeePercent, 0, 50},
+		{"TAX_PERCENT", "0", &cfg.TaxPercent, 0, 50},
+	}
+	for _, n := range numbers {
+		v, perr := strconv.ParseFloat(getEnv(n.key, n.def), 64)
+		if perr != nil || v < n.min || v > n.max {
+			return nil, fmt.Errorf("config: %s must be a number between %g and %g", n.key, n.min, n.max)
+		}
+		*n.dest = v
+	}
+	refund, perr := strconv.Atoi(getEnv("LATE_CANCEL_REFUND_PERCENT", "50"))
+	if perr != nil || refund < 0 || refund > 100 {
+		return nil, fmt.Errorf("config: LATE_CANCEL_REFUND_PERCENT must be an integer between 0 and 100")
+	}
+	cfg.LateCancelRefundPercent = refund
 
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -116,6 +177,9 @@ func (c *Config) validate() error {
 		if len(c.EmailStaticOTP) != 6 || strings.Trim(c.EmailStaticOTP, "0123456789") != "" {
 			return fmt.Errorf("config: EMAIL_STATIC_OTP must be exactly 6 digits")
 		}
+	}
+	if c.IsProduction() && c.EsewaProductCode == "EPAYTEST" {
+		return fmt.Errorf("config: set ESEWA_PRODUCT_CODE / ESEWA_SECRET_KEY / ESEWA_*_URL to your live eSewa merchant values in production")
 	}
 	if c.SMTPHost != "" && c.SMTPFrom == "" {
 		missing = append(missing, "SMTP_FROM")

@@ -12,3 +12,8 @@ postman/
 
 # Product docs: local only
 docs/
+
+# Firebase service-account keys
+firebase*.json
+*-firebase-adminsdk-*.json
+secrets/

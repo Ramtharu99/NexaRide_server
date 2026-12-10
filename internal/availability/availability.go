@@ -1,11 +1,10 @@
-// Package availability implements provider availability windows, blocked dates
-// and availability checks (PRD §10).
 package availability
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,26 +15,24 @@ import (
 	"nexaride-backend/pkg/middleware"
 )
 
-// PublishedSQL is true for listings customers may see and book (PRD §9.3).
-// It expects aliases: v = vehicles, pp = provider_profiles, pu = users (provider).
 const PublishedSQL = `v.status = 'approved' AND v.deleted_at IS NULL
 	AND pp.status = 'approved' AND pu.status = 'active' AND pu.deleted_at IS NULL`
 
-// FreeSQL returns a SQL condition that is true when vehicle v is free for the
-// half-open period [start, end). start and end are placeholders such as "$3".
-//
-// This is the single source of truth for availability: search and the
-// availability check both use it. The bookings module must extend it with
-// confirmed bookings and unexpired reservation holds (PRD §10.2 rules 4-5), and
-// create bookings in a transaction that locks the vehicle row.
 func FreeSQL(start, end string) string {
 	return fmt.Sprintf(`(
 		NOT EXISTS (SELECT 1 FROM vehicle_blocked_dates bd
 			WHERE bd.vehicle_id = v.id AND bd.start_at < %[2]s AND bd.end_at > %[1]s)
+		AND NOT EXISTS (SELECT 1 FROM bookings bk
+			WHERE bk.vehicle_id = v.id AND `+HoldingBookingSQL+`
+			  AND bk.pickup_at < %[2]s AND bk.return_at > %[1]s)
 		AND (v.available_from IS NULL OR %[1]s >= (v.available_from::timestamp AT TIME ZONE 'Asia/Kathmandu'))
 		AND (v.available_until IS NULL OR %[2]s <= ((v.available_until + 1)::timestamp AT TIME ZONE 'Asia/Kathmandu'))
 	)`, start, end)
 }
+
+// HoldingBookingSQL is true for a booking (alias bk) that makes its vehicle unavailable.
+const HoldingBookingSQL = `(bk.status IN ('accepted', 'confirmed', 'active')
+	OR (bk.status = 'awaiting_payment' AND bk.payment_due_at > now()))`
 
 const (
 	maxPeriod       = 366 * 24 * time.Hour
@@ -46,7 +43,7 @@ var errVehicleNotFound = apperror.NotFound("Vehicle not found")
 
 type Period struct {
 	ID      *string   `json:"id,omitempty"` // only shown to the owner / admin
-	Type    string    `json:"type"`         // "blocked" (bookings will add "booked")
+	Type    string    `json:"type"`         // "blocked" or "booked"
 	StartAt time.Time `json:"start_at"`
 	EndAt   time.Time `json:"end_at"`
 	Reason  *string   `json:"reason,omitempty"`
@@ -252,6 +249,28 @@ func (s *Service) blocked(ctx context.Context, vehicleID string, from, to time.T
 		}
 		return p, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	rows, err = s.db.Query(ctx, `
+		SELECT bk.id, bk.pickup_at, bk.return_at FROM bookings bk
+		WHERE bk.vehicle_id = $1 AND `+HoldingBookingSQL+` AND bk.pickup_at < $3 AND bk.return_at > $2
+		ORDER BY bk.pickup_at`, vehicleID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	booked, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Period, error) {
+		var p Period
+		var id string
+		err := r.Scan(&id, &p.StartAt, &p.EndAt)
+		p.Type = "booked"
+		if withDetails {
+			p.ID = &id // booking ID, for the owner's calendar
+		}
+		return p, err
+	})
+	periods = append(periods, booked...)
+	slices.SortFunc(periods, func(a, b Period) int { return a.StartAt.Compare(b.StartAt) })
 	if periods == nil {
 		periods = []Period{}
 	}
@@ -346,9 +365,14 @@ func (s *Service) ProviderCalendar(ctx context.Context, p *middleware.Principal,
 	}
 	rows, err := s.db.Query(ctx, `
 		SELECT v.id, v.name, v.status, v.available_from, v.available_until,
-		       b.id, b.start_at, b.end_at, b.reason
+		       b.id, b.kind, b.start_at, b.end_at, b.reason
 		FROM vehicles v
-		LEFT JOIN vehicle_blocked_dates b ON b.vehicle_id = v.id AND b.start_at < $3 AND b.end_at > $2
+		LEFT JOIN (
+			SELECT vehicle_id, id, 'blocked' AS kind, start_at, end_at, reason FROM vehicle_blocked_dates
+			UNION ALL
+			SELECT bk.vehicle_id, bk.id, 'booked', bk.pickup_at, bk.return_at, 'Booking ' || bk.code
+			FROM bookings bk WHERE `+HoldingBookingSQL+`
+		) b ON b.vehicle_id = v.id AND b.start_at < $3 AND b.end_at > $2
 		WHERE v.provider_id = $1 AND v.deleted_at IS NULL
 		ORDER BY v.created_at DESC, v.id, b.start_at`, p.UserID, start, end)
 	if err != nil {
@@ -360,8 +384,8 @@ func (s *Service) ProviderCalendar(ctx context.Context, p *middleware.Principal,
 	for rows.Next() {
 		var vc VehicleCalendar
 		var from, until, bStart, bEnd *time.Time
-		var bID, bReason *string
-		if err := rows.Scan(&vc.VehicleID, &vc.VehicleName, &vc.Status, &from, &until, &bID, &bStart, &bEnd, &bReason); err != nil {
+		var bID, bKind, bReason *string
+		if err := rows.Scan(&vc.VehicleID, &vc.VehicleName, &vc.Status, &from, &until, &bID, &bKind, &bStart, &bEnd, &bReason); err != nil {
 			return nil, err
 		}
 		if n := len(out); n == 0 || out[n-1].VehicleID != vc.VehicleID {
@@ -371,7 +395,7 @@ func (s *Service) ProviderCalendar(ctx context.Context, p *middleware.Principal,
 		}
 		if bID != nil {
 			last := &out[len(out)-1]
-			last.BlockedPeriods = append(last.BlockedPeriods, Period{ID: bID, Type: "blocked", StartAt: *bStart, EndAt: *bEnd, Reason: bReason})
+			last.BlockedPeriods = append(last.BlockedPeriods, Period{ID: bID, Type: *bKind, StartAt: *bStart, EndAt: *bEnd, Reason: bReason})
 		}
 	}
 	return out, rows.Err()

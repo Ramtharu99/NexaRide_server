@@ -1,16 +1,3 @@
-// Command seed creates (or updates) the platform administrator from environment
-// variables, so the credentials never live in the code or migrations:
-//
-//	ADMIN_EMAIL=admin@nexaride.com
-//	ADMIN_PASSWORD=<strong password>
-//	ADMIN_NAME="NexaRide Admin"           (optional)
-//	ADMIN_BUSINESS_NAME="NexaRide"        (optional)
-//
-//	go run ./cmd/seed
-//
-// The admin account is verified and active, and gets an approved provider
-// profile so it can own vehicle listings and upload images/documents. Running
-// it again is safe: it updates the same account and resets its password.
 package main
 
 import (

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"nexaride-backend/internal/availability"
+	"nexaride-backend/internal/notifications"
 	"nexaride-backend/pkg/apperror"
 	"nexaride-backend/pkg/database"
 	"nexaride-backend/pkg/middleware"
@@ -307,6 +308,9 @@ func (s *Service) transition(ctx context.Context, p *middleware.Principal, id st
 		if err := setStatus(ctx, tx, v, t.to, t.reason, p.UserID, p.Role); err != nil {
 			return err
 		}
+		if err := notifyTransition(ctx, tx, p, v, t); err != nil {
+			return err
+		}
 		out, err = getVehicle(ctx, tx, id, false)
 		return err
 	})
@@ -315,6 +319,38 @@ func (s *Service) transition(ctx context.Context, p *middleware.Principal, id st
 	}
 	resp := toResponse(out, s.store, true)
 	return &resp, nil
+}
+
+// notifyTransition tells the provider about moderation decisions and admins
+// about listings waiting for review (PRD §14.1).
+func notifyTransition(ctx context.Context, tx pgx.Tx, p *middleware.Principal, v *Vehicle, t transition) error {
+	if t.to == StatusPendingApproval && p.UserID == v.ProviderID {
+		return notifications.SendToAdmins(ctx, tx, notifications.Message{
+			Type: notifications.TypeAdminVerifyPending, Title: "Listing awaiting approval",
+			Body: v.Name + " (" + v.City + ") was submitted for approval.", EntityType: notifications.EntityVehicle, EntityID: v.ID,
+		})
+	}
+	if p.UserID == v.ProviderID {
+		return nil
+	}
+	var body string
+	switch t.to {
+	case StatusApproved:
+		body = v.Name + " is approved and now visible to customers."
+	case StatusRejected:
+		body = v.Name + " was not approved."
+	case StatusSuspended:
+		body = v.Name + " was suspended and is hidden from customers."
+	default:
+		return nil
+	}
+	if t.reason != nil {
+		body += " Reason: " + *t.reason
+	}
+	return notifications.Send(ctx, tx, notifications.Message{
+		Type: notifications.TypeVehicleReviewed, Title: "Listing update", Body: body,
+		EntityType: notifications.EntityVehicle, EntityID: v.ID,
+	}, v.ProviderID)
 }
 
 func (s *Service) requireApprovedProvider(ctx context.Context, tx pgx.Tx, v *Vehicle) error {

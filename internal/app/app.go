@@ -15,6 +15,10 @@ import (
 
 	"nexaride-backend/config"
 	"nexaride-backend/internal/auth"
+	"nexaride-backend/internal/bookings"
+	"nexaride-backend/internal/jobs"
+	"nexaride-backend/internal/notifications"
+	"nexaride-backend/internal/payments"
 	"nexaride-backend/pkg/database"
 	"nexaride-backend/pkg/mail"
 	"nexaride-backend/pkg/storage"
@@ -24,6 +28,14 @@ type App struct {
 	cfg    *config.Config
 	db     *pgxpool.Pool
 	router *gin.Engine
+	jobs   *jobs.Runner
+}
+
+// services shared between HTTP handlers and background jobs.
+type services struct {
+	bookings      *bookings.Service
+	payments      *payments.Service
+	notifications *notifications.Service
 }
 
 func New(ctx context.Context, cfg *config.Config) (*App, error) {
@@ -68,8 +80,45 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		return nil, err
 	}
 
+	// Push notifications through Firebase Cloud Messaging (free). Without
+	// credentials, notifications are still stored and listed in the app.
+	var pusher notifications.Pusher
+	if cfg.FCMCredentialsFile != "" {
+		fcm, err := notifications.NewFCMFromFile(cfg.FCMCredentialsFile)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		pusher = fcm
+		slog.Info("push notifications via FCM", "project", fcm.ProjectID())
+	} else {
+		slog.Warn("FCM_CREDENTIALS_FILE not set: notifications are stored but not pushed to devices")
+	}
+
+	svc := services{
+		bookings: bookings.NewService(db, store, bookings.Config{
+			Policy:                  bookings.Policy{PlatformFeePercent: cfg.PlatformFeePercent, TaxPercent: cfg.TaxPercent},
+			ResponseTTL:             cfg.BookingResponseTTL,
+			PaymentWindow:           cfg.PaymentWindow,
+			MinLeadTime:             cfg.MinBookingLeadTime,
+			MaxAdvance:              cfg.MaxBookingAdvance,
+			FreeCancellationWindow:  cfg.FreeCancellationWindow,
+			LateCancelRefundPercent: cfg.LateCancelRefundPercent,
+			ReminderBefore:          cfg.RentalReminderBefore,
+		}),
+		payments:      payments.NewService(db, cfg),
+		notifications: notifications.NewService(db),
+	}
+	if !cfg.EsewaEnabled() {
+		slog.Warn("no payment gateway configured")
+	}
+	slog.Info("payment gateways", "available", svc.payments.Providers())
+
 	a := &App{cfg: cfg, db: db}
-	a.router = a.routes(authSvc, store)
+	if cfg.JobsEnabled {
+		a.jobs = jobs.NewRunner(db, svc.bookings, svc.payments, svc.notifications, notifications.NewDispatcher(db, pusher))
+	}
+	a.router = a.routes(authSvc, store, svc)
 	return a, nil
 }
 
@@ -84,6 +133,12 @@ func (a *App) Run() error {
 		ReadTimeout:       2 * time.Minute, // allows image uploads over slow mobile networks
 		WriteTimeout:      2 * time.Minute,
 		IdleTimeout:       120 * time.Second,
+	}
+
+	jobsCtx, stopJobs := context.WithCancel(context.Background())
+	defer stopJobs()
+	if a.jobs != nil {
+		go a.jobs.Run(jobsCtx)
 	}
 
 	errCh := make(chan error, 1)
@@ -104,6 +159,7 @@ func (a *App) Run() error {
 	}
 
 	slog.Info("shutting down")
+	stopJobs()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return srv.Shutdown(ctx)

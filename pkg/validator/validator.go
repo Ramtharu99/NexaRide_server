@@ -65,6 +65,27 @@ func BindJSON(c *gin.Context, dst any) error {
 	}
 }
 
+// BindJSONOrForm binds a JSON body, or a multipart / URL-encoded form (for
+// endpoints that optionally take file attachments). Form structs need `form` tags.
+func BindJSONOrForm(c *gin.Context, dst any) error {
+	ct := c.ContentType()
+	if ct != "multipart/form-data" && ct != "application/x-www-form-urlencoded" {
+		return BindJSON(c, dst)
+	}
+	err := c.ShouldBindWith(dst, binding.FormMultipart)
+	if err == nil {
+		return nil
+	}
+	if ve := validationError(err); ve != nil {
+		return ve
+	}
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return apperror.New(http.StatusRequestEntityTooLarge, "Request body is too large")
+	}
+	return apperror.BadRequest("Invalid form data")
+}
+
 // BindQuery binds and validates URL query parameters into dst. Query structs
 // should carry matching `form` and `json` tags so errors use the parameter name.
 func BindQuery(c *gin.Context, dst any) error {

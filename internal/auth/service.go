@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"nexaride-backend/config"
+	"nexaride-backend/internal/notifications"
 	"nexaride-backend/pkg/apperror"
 	"nexaride-backend/pkg/middleware"
 	"nexaride-backend/pkg/security"
@@ -90,7 +91,13 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (*RegisterR
 		if err != nil {
 			return err
 		}
-		return tx.SetPasswordHash(ctx, user.ID, hash)
+		if err := tx.SetPasswordHash(ctx, user.ID, hash); err != nil {
+			return err
+		}
+		return notifications.Send(ctx, tx.db, notifications.Message{
+			Type: notifications.TypeRegistration, Title: "Welcome to " + s.cfg.AppName,
+			Body: "Your account was created. Verify your email to start renting vehicles.",
+		}, user.ID)
 	})
 	if err != nil {
 		return nil, err
@@ -513,6 +520,12 @@ func (s *Service) VerifyEmail(ctx context.Context, req VerifyEmailRequest, meta 
 			return err
 		}
 		if err := tx.MarkEmailVerified(ctx, user.ID); err != nil {
+			return err
+		}
+		if err := notifications.Send(ctx, tx.db, notifications.Message{
+			Type: notifications.TypeEmailVerified, Title: "Email verified",
+			Body: "Your email is verified. You can now book vehicles on " + s.cfg.AppName + ".",
+		}, user.ID); err != nil {
 			return err
 		}
 		verified, err := tx.GetUserByID(ctx, user.ID)

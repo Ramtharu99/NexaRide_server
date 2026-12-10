@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"nexaride-backend/internal/notifications"
 	"nexaride-backend/pkg/apperror"
 	"nexaride-backend/pkg/database"
 	"nexaride-backend/pkg/middleware"
@@ -143,7 +144,14 @@ func (s *Service) Apply(ctx context.Context, p *middleware.Principal, req ApplyR
 			RETURNING `+columns,
 			p.UserID, strings.TrimSpace(req.BusinessName), phone, email,
 			strings.TrimSpace(req.Address), strings.TrimSpace(req.City), req.BusinessRegistrationNumber))
-		return err
+		if err != nil {
+			return err
+		}
+		return notifications.SendToAdmins(ctx, tx, notifications.Message{
+			Type: notifications.TypeAdminVerifyPending, Title: "New provider application",
+			Body:       strings.TrimSpace(req.BusinessName) + " (" + strings.TrimSpace(req.City) + ") applied to become a provider.",
+			EntityType: notifications.EntityProvider, EntityID: p.UserID,
+		})
 	})
 	return out, err
 }
@@ -263,9 +271,29 @@ func (s *Service) Review(ctx context.Context, admin *middleware.Principal, userI
 			return err
 		}
 		if to == StatusApproved {
-			_, err = tx.Exec(ctx, `UPDATE users SET role = 'provider', updated_at = now() WHERE id = $1 AND role = 'customer'`, userID)
+			if _, err = tx.Exec(ctx, `UPDATE users SET role = 'provider', updated_at = now() WHERE id = $1 AND role = 'customer'`, userID); err != nil {
+				return err
+			}
 		}
-		return err
+		msg := notifications.Message{EntityType: notifications.EntityProvider, EntityID: userID}
+		why := ""
+		if reason != nil {
+			why = " Reason: " + *reason
+		}
+		switch to {
+		case StatusApproved:
+			msg.Type, msg.Title, msg.Body = notifications.TypeProviderApproved, "You're a NexaRide provider",
+				"Your provider application was approved. You can now list vehicles."
+		case StatusRejected:
+			msg.Type, msg.Title, msg.Body = notifications.TypeProviderRejected, "Provider application not approved",
+				"Your provider application was not approved."+why+" You can update your details and apply again."
+		case StatusSuspended:
+			msg.Type, msg.Title, msg.Body = notifications.TypeProviderSuspended, "Provider account suspended",
+				"Your provider account was suspended; your listings are hidden."+why
+		default:
+			return nil
+		}
+		return notifications.Send(ctx, tx, msg, userID)
 	})
 	return out, err
 }
