@@ -5,3 +5,7 @@
 tmp/
 bin/
 vendor/
+storage/
+
+# Postman collection and test fixtures: local only
+postman/
