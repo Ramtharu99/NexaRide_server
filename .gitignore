@@ -9,3 +9,6 @@ storage/
 
 # Postman collection and test fixtures: local only
 postman/
+
+# Product docs: local only
+docs/
