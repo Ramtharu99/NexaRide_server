@@ -104,6 +104,7 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (*RegisterR
 		User:                 toUserResponse(user),
 		VerificationRequired: true,
 		CodeExpiresIn:        int(s.cfg.EmailOTPTTL.Seconds()),
+		DevVerificationCode:  s.cfg.EmailStaticOTP, // empty (omitted) unless static mode is on
 	}, nil
 }
 
@@ -644,7 +645,9 @@ func (s *Service) sendVerificationOTP(ctx context.Context, user *User) error {
 		if err := tx.InvalidateOneTimeTokens(ctx, tableEmailVerifications, user.ID); err != nil {
 			return err
 		}
-		if code, err = security.NewNumericCode(otpLength); err != nil {
+		if s.cfg.EmailStaticOTP != "" {
+			code = s.cfg.EmailStaticOTP // development dummy mode
+		} else if code, err = security.NewNumericCode(otpLength); err != nil {
 			return err
 		}
 		return tx.CreateEmailOTP(ctx, user.ID, s.hashOTP(user.ID, code), time.Now().Add(s.cfg.EmailOTPTTL))

@@ -11,6 +11,7 @@ import (
 	"nexaride-backend/internal/availability"
 	"nexaride-backend/internal/categories"
 	"nexaride-backend/internal/providers"
+	"nexaride-backend/internal/users"
 	"nexaride-backend/internal/vehicles"
 	"nexaride-backend/pkg/apperror"
 	"nexaride-backend/pkg/middleware"
@@ -60,6 +61,7 @@ func (a *App) routes(authSvc *auth.Service, store *storage.Local) *gin.Engine {
 	providers.NewHandler(providers.NewService(a.db)).RegisterRoutes(authed, admin)
 	vehicles.NewHandler(vehicles.NewService(a.db, store)).RegisterRoutes(public, provider, admin)
 	availability.NewHandler(availability.NewService(a.db)).RegisterRoutes(public, provider)
+	users.NewHandler(users.NewService(a.db)).RegisterAdminRoutes(admin)
 
 	return r
 }

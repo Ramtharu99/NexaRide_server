@@ -11,6 +11,9 @@ import (
 // ---- requests ----
 
 type CreateRequest struct {
+	// Admins only: create the listing for this provider (user ID). When an admin
+	// omits it, the listing belongs to the admin's own (platform) provider profile.
+	ProviderID         *string  `json:"provider_id" binding:"omitempty,uuid"`
 	CategoryID         string   `json:"category_id" binding:"required,uuid"`
 	Name               string   `json:"name" binding:"required,min=2,max=120"`
 	Brand              string   `json:"brand" binding:"required,min=1,max=60"`

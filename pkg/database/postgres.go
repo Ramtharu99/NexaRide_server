@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +26,14 @@ func Connect(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 	cfg.MaxConnLifetime = time.Hour
 	cfg.MaxConnIdleTime = 15 * time.Minute
+
+	// Connection poolers in transaction mode (Neon's "-pooler" endpoint, PgBouncer)
+	// hand each transaction to any server connection, so pgx's cached named
+	// prepared statements collide ("prepared statement ... already in use",
+	// SQLSTATE 08P01). Exec mode uses unnamed statements, which poolers support.
+	if strings.Contains(cfg.ConnConfig.Host, "-pooler") {
+		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

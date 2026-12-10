@@ -27,6 +27,9 @@ type Config struct {
 
 	EmailOTPTTL      time.Duration // lifetime of the 6-digit email verification code
 	EmailOTPCooldown time.Duration // minimum gap between codes sent to one user
+	// EmailStaticOTP (development only): when set, every verification code is this
+	// value and no verification email is sent. Never allowed in production.
+	EmailStaticOTP   string
 	PasswordResetTTL time.Duration
 
 	// File storage (PRD §15). Local disk for now; public files are served at MediaBaseURL.
@@ -61,6 +64,7 @@ func Load() (*Config, error) {
 		GoogleClientIDs:  splitList(os.Getenv("GOOGLE_CLIENT_IDS")),
 		AppleClientIDs:   splitList(os.Getenv("APPLE_CLIENT_IDS")),
 		StorageDir:       getEnv("STORAGE_DIR", "./storage"),
+		EmailStaticOTP:   strings.TrimSpace(os.Getenv("EMAIL_STATIC_OTP")),
 		SMTPHost:         os.Getenv("SMTP_HOST"),
 		SMTPPort:         getEnv("SMTP_PORT", "587"),
 		SMTPUsername:     os.Getenv("SMTP_USERNAME"),
@@ -104,6 +108,14 @@ func (c *Config) validate() error {
 	}
 	if c.JWTRefreshSecret == "" {
 		missing = append(missing, "JWT_REFRESH_SECRET")
+	}
+	if c.EmailStaticOTP != "" {
+		if c.IsProduction() {
+			return fmt.Errorf("config: EMAIL_STATIC_OTP must not be set in production")
+		}
+		if len(c.EmailStaticOTP) != 6 || strings.Trim(c.EmailStaticOTP, "0123456789") != "" {
+			return fmt.Errorf("config: EMAIL_STATIC_OTP must be exactly 6 digits")
+		}
 	}
 	if c.SMTPHost != "" && c.SMTPFrom == "" {
 		missing = append(missing, "SMTP_FROM")

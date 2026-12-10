@@ -103,19 +103,31 @@ func (s *Service) Create(ctx context.Context, p *middleware.Principal, req Creat
 	req.Name, req.Brand, req.Model = strings.TrimSpace(req.Name), strings.TrimSpace(req.Brand), strings.TrimSpace(req.Model)
 	req.Location, req.City, req.Description = strings.TrimSpace(req.Location), strings.TrimSpace(req.City), strings.TrimSpace(req.Description)
 
+	// Owner of the new listing: the caller, or (admins only, PRD §5.7) a chosen provider.
+	ownerID := p.UserID
+	if req.ProviderID != nil {
+		if !isAdmin(p) {
+			return nil, apperror.Forbidden("Only administrators can create vehicles for another provider")
+		}
+		ownerID = *req.ProviderID
+	}
+
 	var v *Vehicle
 	err := database.WithTx(ctx, s.db, func(tx pgx.Tx) error {
-		status, err := s.providerStatus(ctx, tx, p.UserID)
+		status, err := s.providerStatus(ctx, tx, ownerID)
 		if err != nil {
 			return err
 		}
 		if status != "approved" {
+			if ownerID != p.UserID {
+				return apperror.Validation(map[string][]string{"provider_id": {"Provider not found or not approved"}})
+			}
 			return errProviderNotApproved(status)
 		}
 		if err := s.validate(ctx, tx, req.CategoryID, req.ManufacturingYear, *req.Latitude, *req.Longitude); err != nil {
 			return err
 		}
-		id, err := insertVehicle(ctx, tx, p.UserID, req)
+		id, err := insertVehicle(ctx, tx, ownerID, req)
 		if isUnique(err, "vehicles_registration_number_key") {
 			return errRegistrationTaken
 		}

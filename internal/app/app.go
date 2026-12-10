@@ -35,7 +35,11 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 
 	var sender mail.Sender = mail.LogSender{ExposeBody: !cfg.IsProduction()}
-	if cfg.SMTPEnabled() {
+	if cfg.EmailStaticOTP != "" {
+		// Dummy verification for development: fixed code, nothing is emailed.
+		slog.Warn("STATIC OTP MODE: emails are not sent; every verification code is "+cfg.EmailStaticOTP,
+			"setting", "EMAIL_STATIC_OTP")
+	} else if cfg.SMTPEnabled() {
 		if sender, err = mail.NewSMTPSender(mail.SMTPConfig{
 			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
 			Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom,

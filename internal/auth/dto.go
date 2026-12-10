@@ -112,6 +112,8 @@ type RegisterResponse struct {
 	User                 UserResponse `json:"user"`
 	VerificationRequired bool         `json:"verification_required"`
 	CodeExpiresIn        int          `json:"code_expires_in"` // seconds
+	// Only present in development when EMAIL_STATIC_OTP is set.
+	DevVerificationCode string `json:"dev_verification_code,omitempty"`
 }
 
 type SessionResponse struct {
