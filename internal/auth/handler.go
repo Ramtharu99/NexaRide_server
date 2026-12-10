@@ -199,7 +199,7 @@ func (h *Handler) listSessions(c *gin.Context) {
 
 func (h *Handler) revokeSession(c *gin.Context) {
 	id := c.Param("id")
-	if !isUUID(id) {
+	if !validator.IsUUID(id) {
 		response.Error(c, apperror.NotFound("Session not found"))
 		return
 	}
@@ -208,23 +208,4 @@ func (h *Handler) revokeSession(c *gin.Context) {
 		return
 	}
 	response.OK(c, "Session revoked", nil)
-}
-
-func isUUID(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-	for i, r := range s {
-		switch i {
-		case 8, 13, 18, 23:
-			if r != '-' {
-				return false
-			}
-		default:
-			if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
-				return false
-			}
-		}
-	}
-	return true
 }

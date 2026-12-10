@@ -276,11 +276,13 @@ func (r *Repository) MarkEmailOTPUsed(ctx context.Context, id string) error {
 	return err
 }
 
-// LastEmailOTPSentAt returns when the user's most recent code was created.
-func (r *Repository) LastEmailOTPSentAt(ctx context.Context, userID string) (time.Time, error) {
+// LastActiveEmailOTPSentAt returns when the user's newest still-usable code was
+// created. Used or locked-out codes are ignored, so a new one can be sent at once.
+func (r *Repository) LastActiveEmailOTPSentAt(ctx context.Context, userID string) (time.Time, error) {
 	var t time.Time
 	err := r.db.QueryRow(ctx, `
-		SELECT created_at FROM email_verifications WHERE user_id = $1
+		SELECT created_at FROM email_verifications
+		WHERE user_id = $1 AND used_at IS NULL AND expires_at > now()
 		ORDER BY created_at DESC LIMIT 1`, userID).Scan(&t)
 	return t, notFound(err)
 }

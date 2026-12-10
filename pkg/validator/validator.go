@@ -41,13 +41,8 @@ func BindJSON(c *gin.Context, dst any) error {
 		return nil
 	}
 
-	var verrs gpv.ValidationErrors
-	if errors.As(err, &verrs) {
-		fields := make(map[string][]string, len(verrs))
-		for _, fe := range verrs {
-			fields[fe.Field()] = append(fields[fe.Field()], message(fe))
-		}
-		return apperror.Validation(fields)
+	if ve := validationError(err); ve != nil {
+		return ve
 	}
 
 	var syntaxErr *json.SyntaxError
@@ -70,15 +65,80 @@ func BindJSON(c *gin.Context, dst any) error {
 	}
 }
 
+// BindQuery binds and validates URL query parameters into dst. Query structs
+// should carry matching `form` and `json` tags so errors use the parameter name.
+func BindQuery(c *gin.Context, dst any) error {
+	err := c.ShouldBindQuery(dst)
+	if err == nil {
+		return nil
+	}
+	if ve := validationError(err); ve != nil {
+		return ve
+	}
+	return apperror.BadRequest("Invalid query parameters: " + err.Error())
+}
+
+func validationError(err error) *apperror.Error {
+	var verrs gpv.ValidationErrors
+	if !errors.As(err, &verrs) {
+		return nil
+	}
+	fields := make(map[string][]string, len(verrs))
+	for _, fe := range verrs {
+		fields[fe.Field()] = append(fields[fe.Field()], message(fe))
+	}
+	return apperror.Validation(fields)
+}
+
+// IsUUID reports whether s is a canonical UUID string.
+func IsUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if r != '-' {
+				return false
+			}
+		default:
+			if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isNumberKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	}
+	return false
+}
+
 func message(fe gpv.FieldError) string {
 	switch fe.Tag() {
 	case "required":
 		return "This field is required"
 	case "email":
 		return "A valid email address is required"
-	case "min":
+	case "uuid", "uuid4":
+		return "Must be a valid ID"
+	case "oneof":
+		return "Must be one of: " + strings.ReplaceAll(fe.Param(), " ", ", ")
+	case "gte", "min":
+		if isNumberKind(fe.Kind()) {
+			return "Must be at least " + fe.Param()
+		}
 		return fmt.Sprintf("Must be at least %s characters", fe.Param())
-	case "max":
+	case "lte", "max":
+		if isNumberKind(fe.Kind()) {
+			return "Must be at most " + fe.Param()
+		}
 		return fmt.Sprintf("Must be at most %s characters", fe.Param())
 	case "len":
 		return fmt.Sprintf("Must be exactly %s characters", fe.Param())

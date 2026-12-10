@@ -8,17 +8,22 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"nexaride-backend/internal/auth"
+	"nexaride-backend/internal/availability"
+	"nexaride-backend/internal/categories"
+	"nexaride-backend/internal/providers"
+	"nexaride-backend/internal/vehicles"
 	"nexaride-backend/pkg/apperror"
 	"nexaride-backend/pkg/middleware"
 	"nexaride-backend/pkg/response"
+	"nexaride-backend/pkg/storage"
 )
 
-func (a *App) routes(authSvc *auth.Service) *gin.Engine {
+func (a *App) routes(authSvc *auth.Service, store *storage.Local) *gin.Engine {
 	if a.cfg.IsProduction() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
-	r.Use(gin.Recovery(), gin.Logger(), middleware.BodyLimit(1<<20))
+	r.Use(gin.Recovery(), gin.Logger(), middleware.DefaultBodyLimit(1<<20))
 	// Trust no proxy headers by default; set the real proxy CIDRs (e.g. Nginx) in production
 	// so ClientIP() — used for rate limiting — cannot be spoofed via X-Forwarded-For.
 	_ = r.SetTrustedProxies(nil)
@@ -37,13 +42,24 @@ func (a *App) routes(authSvc *auth.Service) *gin.Engine {
 		response.OK(c, "ready", nil)
 	})
 
+	// Public vehicle images. Private documents are never served from here.
+	r.Static("/media", store.PublicDir())
+
 	api := r.Group("/api/v1")
 	requireAuth := middleware.RequireAuth(authSvc)
 	auth.NewHandler(authSvc).RegisterRoutes(api, requireAuth)
 
-	// Later modules protect routes like:
-	//   api.POST("/vehicles", requireAuth, middleware.RequireVerifiedEmail(),
-	//            middleware.RequireRoles(middleware.RoleProvider, middleware.RoleAdmin), h.create)
+	// Access levels (PRD §5.7 RBAC).
+	public := api.Group("", middleware.OptionalAuth(authSvc)) // guests can browse (PRD §32)
+	authed := api.Group("", requireAuth, middleware.RequireVerifiedEmail())
+	provider := api.Group("", requireAuth, middleware.RequireVerifiedEmail(),
+		middleware.RequireRoles(middleware.RoleProvider, middleware.RoleAdmin))
+	admin := api.Group("/admin", requireAuth, middleware.RequireRoles(middleware.RoleAdmin))
+
+	categories.NewHandler(categories.NewService(a.db)).RegisterRoutes(public, admin)
+	providers.NewHandler(providers.NewService(a.db)).RegisterRoutes(authed, admin)
+	vehicles.NewHandler(vehicles.NewService(a.db, store)).RegisterRoutes(public, provider, admin)
+	availability.NewHandler(availability.NewService(a.db)).RegisterRoutes(public, provider)
 
 	return r
 }

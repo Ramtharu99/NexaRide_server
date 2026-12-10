@@ -29,6 +29,10 @@ type Config struct {
 	EmailOTPCooldown time.Duration // minimum gap between codes sent to one user
 	PasswordResetTTL time.Duration
 
+	// File storage (PRD §15). Local disk for now; public files are served at MediaBaseURL.
+	StorageDir   string
+	MediaBaseURL string
+
 	// SMTP. When SMTPHost is empty, emails are logged instead of sent (dev only).
 	SMTPHost     string
 	SMTPPort     string
@@ -56,12 +60,15 @@ func Load() (*Config, error) {
 		LogLevel:         getEnv("LOG_LEVEL", "info"),
 		GoogleClientIDs:  splitList(os.Getenv("GOOGLE_CLIENT_IDS")),
 		AppleClientIDs:   splitList(os.Getenv("APPLE_CLIENT_IDS")),
+		StorageDir:       getEnv("STORAGE_DIR", "./storage"),
 		SMTPHost:         os.Getenv("SMTP_HOST"),
 		SMTPPort:         getEnv("SMTP_PORT", "587"),
 		SMTPUsername:     os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:     os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:         os.Getenv("SMTP_FROM"),
 	}
+
+	cfg.MediaBaseURL = strings.TrimRight(getEnv("MEDIA_BASE_URL", cfg.AppBaseURL+"/media"), "/")
 
 	var err error
 	durations := []struct {

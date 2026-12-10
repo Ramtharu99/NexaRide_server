@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,5 +79,18 @@ func BodyLimit(maxBytes int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
 		c.Next()
+	}
+}
+
+// DefaultBodyLimit caps non-upload request bodies. Multipart uploads are left
+// to the upload routes, which set their own larger BodyLimit.
+func DefaultBodyLimit(maxBytes int64) gin.HandlerFunc {
+	limit := BodyLimit(maxBytes)
+	return func(c *gin.Context) {
+		if strings.HasPrefix(c.ContentType(), "multipart/form-data") {
+			c.Next()
+			return
+		}
+		limit(c)
 	}
 }

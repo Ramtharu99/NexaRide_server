@@ -634,9 +634,9 @@ func (s *Service) sendVerificationOTP(ctx context.Context, user *User) error {
 	}
 	var code string
 	err := s.repo.InTx(ctx, func(tx *Repository) error {
-		last, err := tx.LastEmailOTPSentAt(ctx, user.ID)
+		last, err := tx.LastActiveEmailOTPSentAt(ctx, user.ID)
 		if err == nil && time.Since(last) < s.cfg.EmailOTPCooldown {
-			return nil // a code was just sent; keep it valid
+			return nil // a usable code was just sent; keep it
 		}
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err

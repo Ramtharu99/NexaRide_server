@@ -53,6 +53,20 @@ func RequireAuth(a Authenticator) gin.HandlerFunc {
 	}
 }
 
+// OptionalAuth authenticates the caller when an Authorization header is sent
+// and lets anonymous requests through (e.g. public browsing where owners and
+// admins see more). An invalid token is still rejected.
+func OptionalAuth(a Authenticator) gin.HandlerFunc {
+	required := RequireAuth(a)
+	return func(c *gin.Context) {
+		if c.GetHeader("Authorization") == "" {
+			c.Next()
+			return
+		}
+		required(c)
+	}
+}
+
 // RequireRoles must run after RequireAuth.
 func RequireRoles(roles ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {

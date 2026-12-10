@@ -17,6 +17,7 @@ import (
 	"nexaride-backend/internal/auth"
 	"nexaride-backend/pkg/database"
 	"nexaride-backend/pkg/mail"
+	"nexaride-backend/pkg/storage"
 )
 
 type App struct {
@@ -57,8 +58,14 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		cfg,
 	)
 
+	store, err := storage.NewLocal(cfg.StorageDir, cfg.MediaBaseURL)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+
 	a := &App{cfg: cfg, db: db}
-	a.router = a.routes(authSvc)
+	a.router = a.routes(authSvc, store)
 	return a, nil
 }
 
@@ -70,8 +77,8 @@ func (a *App) Run() error {
 		Addr:              ":" + a.cfg.AppPort,
 		Handler:           a.router,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		ReadTimeout:       2 * time.Minute, // allows image uploads over slow mobile networks
+		WriteTimeout:      2 * time.Minute,
 		IdleTimeout:       120 * time.Second,
 	}
 
